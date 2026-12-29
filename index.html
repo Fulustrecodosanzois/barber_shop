@@ -57,9 +57,12 @@ const money=v=>"R$ "+Number(v||0).toFixed(2).replace(".",",");
 /* ============ TELEFONE: 98 9 8765-4321 ============ */
 function maskFone(v){let n=String(v).replace(/\D/g,"");if(n.startsWith("55")&&n.length>11)n=n.slice(2);n=n.slice(0,11);
  if(n.length<=2)return n; if(n.length<=3)return n.slice(0,2)+" "+n.slice(2);
- if(n.length===11||(n.length>3&&n[2]==="9")){let r=n.slice(0,2)+" 9";const rest=n.slice(3);if(rest)r+=" "+rest.slice(0,4);if(rest.length>4)r+="-"+rest.slice(4,8);return r}
+ if(n.length===11||n[2]==="9"){let r=n.slice(0,2)+" "+n[2];const rest=n.slice(3);if(rest)r+=" "+rest.slice(0,4);if(rest.length>4)r+="-"+rest.slice(4,8);return r}
  let r=n.slice(0,2)+" "+n.slice(2,6);if(n.length>6)r+="-"+n.slice(6,10);return r}
-function bindFone(el){el.setAttribute("inputmode","numeric");el.addEventListener("input",()=>{el.value=maskFone(el.value)})}
+function bindFone(el){el.setAttribute("inputmode","numeric");el.setAttribute("autocomplete","tel");
+ el.addEventListener("input",()=>{const antes=el.value.slice(0,el.selectionStart||0).replace(/\D/g,"").length;
+  el.value=maskFone(el.value);let pos=0,cont=0;while(pos<el.value.length&&cont<antes){if(/\d/.test(el.value[pos]))cont++;pos++}
+  try{el.setSelectionRange(pos,pos)}catch(e){}})}
 const foneDigitos=v=>String(v).replace(/\D/g,"").replace(/^55(?=\d{10,11}$)/,"");
 
 /* ============ FILA ============ */
@@ -78,23 +81,53 @@ function mudarStatus(d,s,novo,txt){s.status=novo;s.historico.push({quando:Date.n
 
 /* ============ ROTAS: /cliente /loja /admin /[loja]/cliente ... (hash) ============ */
 function rota(){const h=location.hash.replace(/^#\/?/,"");return h.split("/").filter(Boolean).map(decodeURIComponent)}
-window.addEventListener("hashchange",render);
-window.addEventListener("storage",e=>{if(e.key===DBKEY)render()});
-setInterval(()=>{const r=rota();if(r.includes("cliente")||r.includes("loja")||r.includes("consultar"))render(true)},4000);
-let timerAviso=null;
-function render(manter){const d=db();const r=rota();const app=$("#app");
- const foco=document.activeElement;const focoId=foco&&foco.id;const focoVal=foco&&foco.value;
- if(r.length===0)return home(d);
- if(r[0]==="admin")return admin(d);
- if(r[0]==="cliente")return cliente(d,d.lojas.find(l=>l.ativa));
- if(r[0]==="loja")return lojaLogin(d,null);
- const loja=lojaPorSlug(d,r[0]);
- if(!loja){app.innerHTML=`<div class="card"><h1>Loja não encontrada</h1><p class="mut">Confira o endereço.</p></div>`;return}
- if(r[1]==="cliente")return cliente(d,loja);
- if(r[1]==="loja")return lojaLogin(d,loja);
- if(r[1]==="consultar")return consultar(d,loja);
- app.innerHTML=`<div class="card center"><h1>${esc(loja.nome)}</h1><p><a href="#/${loja.slug}/cliente"><button>Entrar na fila</button></a></p><p><a href="#/${loja.slug}/consultar">Consultar minha senha</a></p></div>`;
- if(manter&&focoId){const el=document.getElementById(focoId);if(el){el.focus();el.value=focoVal}}
+/* Estado de formulario: NENHUM re-render apaga o que foi digitado.
+   Antes: o timer de 4s redesenhava a tela e a restauracao de foco ficava
+   depois dos return das rotas (codigo morto) -> campo anterior apagava. */
+let ultimoHashDB="",ultimaRota="",limparCampos=new Set();
+function snapshotCampos(){const m={};
+ document.querySelectorAll("#app input[id],#app select[id],#app textarea[id]").forEach(el=>{
+  m[el.id]=el.type==="checkbox"?{checked:el.checked}:{value:el.value}});
+ const a=document.activeElement;
+ return{campos:m,focoId:a&&a.id?a.id:null,
+  selIni:a&&typeof a.selectionStart==="number"?a.selectionStart:null,
+  selFim:a&&typeof a.selectionEnd==="number"?a.selectionEnd:null,scroll:window.scrollY}}
+function restaurarCampos(snap,mesmaRota){if(!mesmaRota)return;
+ Object.entries(snap.campos).forEach(([id,st])=>{if(limparCampos.has(id))return;
+  const el=document.getElementById(id);if(!el)return;
+  if(el.type==="checkbox")el.checked=!!st.checked;
+  else if(el.tagName==="SELECT"){if([...el.options].some(o=>o.value===st.value))el.value=st.value}
+  else el.value=st.value});
+ limparCampos.clear();
+ if(snap.focoId){const el=document.getElementById(snap.focoId);
+  if(el){el.focus({preventScroll:true});
+   if(snap.selIni!==null&&el.setSelectionRange)try{el.setSelectionRange(snap.selIni,snap.selFim)}catch(e){}}}
+ if(window.scrollY!==snap.scroll)window.scrollTo(0,snap.scroll)}
+window.addEventListener("hashchange",()=>render());
+window.addEventListener("storage",e=>{if(e.key===DBKEY)render(true)});
+setInterval(()=>{const r=rota();
+ if(r.includes("cliente")||r.includes("loja")||r.includes("consultar"))render(true)},4000);
+document.addEventListener("keydown",e=>{ /* Enter envia o formulario da tela */
+ if(e.key!=="Enter"||e.target.tagName==="TEXTAREA"||e.target.tagName==="SELECT")return;
+ const b=document.querySelector("#app button:not(.sec):not(.bad)");
+ if(b&&e.target.closest&&e.target.closest("#app")){e.preventDefault();b.click()}});
+function render(auto){const bruto=localStorage.getItem(DBKEY)||"";
+ const rotaAtual=location.hash;
+ if(auto&&bruto===ultimoHashDB&&rotaAtual===ultimaRota)return; /* nada mudou: nao toca na tela */
+ const snap=snapshotCampos();const mesmaRota=rotaAtual===ultimaRota;
+ const d=db();const r=rota();const app=$("#app");
+ if(r.length===0)home(d);
+ else if(r[0]==="admin")admin(d);
+ else if(r[0]==="cliente")cliente(d,d.lojas.find(l=>l.ativa));
+ else if(r[0]==="loja")lojaLogin(d,null);
+ else{const loja=lojaPorSlug(d,r[0]);
+  if(!loja)app.innerHTML=`<div class="card"><h1>Loja não encontrada</h1><p class="mut">Confira o endereço.</p></div>`;
+  else if(r[1]==="cliente")cliente(d,loja);
+  else if(r[1]==="loja")lojaLogin(d,loja);
+  else if(r[1]==="consultar")consultar(d,loja);
+  else app.innerHTML=`<div class="card center"><h1>${esc(loja.nome)}</h1><p><a href="#/${loja.slug}/cliente"><button>Entrar na fila</button></a></p><p><a href="#/${loja.slug}/consultar">Consultar minha senha</a></p></div>`}
+ ultimoHashDB=localStorage.getItem(DBKEY)||"";ultimaRota=rotaAtual;
+ restaurarCampos(snap,mesmaRota);
 }
 function home(d){$("#app").innerHTML=`<div class="card center"><h1>✂️ ${esc(d.textos.titulo)}</h1>
  <p class="mut">Fila por QR Code para barbearia e salão de beleza.</p>
@@ -117,7 +150,10 @@ function cliente(d,loja){const app=$("#app");if(!loja){app.innerHTML="<div class
  <p class="mut">Já tem senha? <a href="#/${loja.slug}/consultar">Consultar</a></p></div>`;
  bindFone($("#fone"));
  $("#entrar").onclick=()=>{const nome=$("#nome").value.trim(),fone=foneDigitos($("#fone").value);
-  if(!nome)return alert("Informe seu nome."); if(fone.length<10)return alert("Telefone incompleto.");
+  if(!nome){alert("Informe seu nome.");$("#nome").focus();return}
+  if(fone.length<10){alert("Telefone incompleto.");$("#fone").focus();return}
+  if(!$("#serv").value){alert("Nenhum serviço disponível nesta loja.");return}
+  for(const c of loja.campos){if(c.obrig&&!$("#extra-"+c.id).value.trim()){alert("Preencha: "+c.rotulo);$("#extra-"+c.id).focus();return}}
   const extras={};loja.campos.forEach(c=>extras[c.rotulo]=$("#extra-"+c.id).value.trim());
   const s=criarSenha(db(),loja,{nome,telefone:fone,servicoId:$("#serv").value,profId:$("#prof").value,extras,avisarCom:$("#avisar").value});
   sessionStorage.setItem("minha-"+loja.id,s.id);render()};}
@@ -141,14 +177,15 @@ function painelCliente(d,loja,s){const serv=loja.servicos.find(x=>x.id===s.servi
  ${["aguardando","chamado"].includes(s.status)?`<button class="bad" id="desistir">Desistir da fila</button>`:""}
  <button class="sec" id="nova">Nova senha</button></div>
  <div class="card"><h3>Histórico</h3>${s.historico.map(h=>`<p class="mut">${new Date(h.quando).toLocaleString("pt-BR")} — ${esc(h.txt)}</p>`).join("")}</div>`;
- $("#copiar").onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(link);alert("Link copiado")};
+ $("#copiar").onclick=async()=>{try{await navigator.clipboard.writeText(link);alert("Link copiado")}
+  catch(e){prompt("Copie o link de consulta:",link)}};
  const des=$("#desistir");if(des)des.onclick=()=>{const dd=db();mudarStatus(dd,dd.senhas.find(x=>x.id===s.id),"desistiu");render()};
  $("#nova").onclick=()=>{sessionStorage.removeItem("minha-"+loja.id);render()};}
 function consultar(d,loja){$("#app").innerHTML=`<div class="card"><h1>Consultar — ${esc(loja.nome)}</h1>
  <label>Número do protocolo</label><input id="proto" placeholder="2026-000001">
  <label>Código de 6 dígitos ou telefone</label><input id="chave" placeholder="123456 ou 98 9 8765-4321">
  <p><button id="buscar">Consultar</button></p><div id="res"></div></div>`;
- $("#buscar").onclick=()=>{const dd=db();const proto=$("#proto").value.trim();const chave=$("#chave").value.trim();
+ $("#buscar").onclick=()=>{const dd=db();const proto=$("#proto").value.trim().replace(/\s/g,"");const chave=$("#chave").value.trim().replace(/\s/g,"");
   const s=dd.senhas.find(x=>x.lojaId===loja.id&&x.protocolo===proto&&(x.codigo===chave||x.telefone===foneDigitos(chave)));
   if(!s){$("#res").innerHTML="<p class='mut'>Não encontrado. Confira protocolo e código/telefone.</p>";return}
   sessionStorage.setItem("minha-"+loja.id,s.id);location.hash="#/"+loja.slug+"/cliente";render()};}
@@ -203,14 +240,27 @@ function painelLoja(d,loja){const fila=d.senhas.filter(s=>s.lojaId===loja.id&&![
  document.querySelectorAll("[data-st]").forEach(b=>b.onclick=()=>{const[id,st]=b.dataset.st.split(":");const dd=db();mudarStatus(dd,dd.senhas.find(x=>x.id===id),st);render()});
  $("#sair").onclick=()=>{sessionStorage.removeItem("loja-logada");location.hash="#/";render()};
  bindFone($("#bFone"));
- $("#bAdd").onclick=()=>{if(!$("#bNome").value.trim())return alert("Informe o nome.");
+ $("#bAdd").onclick=()=>{if(!$("#bNome").value.trim()){alert("Informe o nome.");$("#bNome").focus();return}
+  if(foneDigitos($("#bFone").value).length<10){alert("Telefone incompleto.");$("#bFone").focus();return}
+  if(!$("#bServ").value)return alert("Nenhum serviço cadastrado.");
   const dd=db();const s=criarSenha(dd,dd.lojas.find(x=>x.id===loja.id),{nome:$("#bNome").value.trim(),telefone:$("#bFone").value,servicoId:$("#bServ").value,profId:$("#bProf").value});
+  limparCampos=new Set(["bNome","bFone"]);
   alert("Senha "+s.senha+" · Protocolo "+s.protocolo+" · Código "+s.codigo);render()};
- $("#addProf").onclick=()=>{const dd=db();dd.lojas.find(x=>x.id===loja.id).profissionais.push({id:uid(),nome:$("#novoProf").value.trim()});save(dd);render()};
+ $("#addProf").onclick=()=>{const nome=$("#novoProf").value.trim();
+  if(!nome){alert("Informe o nome do profissional.");$("#novoProf").focus();return}
+  const dd=db();dd.lojas.find(x=>x.id===loja.id).profissionais.push({id:uid(),nome});
+  limparCampos=new Set(["novoProf"]);save(dd);render()};
  document.querySelectorAll("[data-delprof]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===loja.id);l.profissionais=l.profissionais.filter(p=>p.id!==b.dataset.delprof);save(dd);render()});
- $("#addServ").onclick=()=>{const dd=db();dd.lojas.find(x=>x.id===loja.id).servicos.push({id:uid(),nome:$("#novoServ").value.trim(),preco:Number($("#novoPreco").value||0),dur:Number($("#novaDur").value||30)});save(dd);render()};
+ $("#addServ").onclick=()=>{const nome=$("#novoServ").value.trim(),preco=Number($("#novoPreco").value),dur=Number($("#novaDur").value);
+  if(!nome){alert("Informe o nome do serviço.");$("#novoServ").focus();return}
+  if(!(preco>=0)||!$("#novoPreco").value){alert("Informe um preço válido.");$("#novoPreco").focus();return}
+  if(!(dur>0)){alert("Informe a duração em minutos.");$("#novaDur").focus();return}
+  const dd=db();dd.lojas.find(x=>x.id===loja.id).servicos.push({id:uid(),nome,preco,dur});
+  limparCampos=new Set(["novoServ","novoPreco","novaDur"]);save(dd);render()};
  document.querySelectorAll("[data-saveserv]").forEach(b=>b.onclick=()=>{const dd=db();const s=dd.lojas.find(x=>x.id===loja.id).servicos.find(x=>x.id===b.dataset.saveserv);
-  s.nome=$("#sv-n-"+s.id).value;s.preco=Number($("#sv-p-"+s.id).value);s.dur=Number($("#sv-d-"+s.id).value);save(dd);render()});
+  const nome=$("#sv-n-"+s.id).value.trim(),preco=Number($("#sv-p-"+s.id).value),dur=Number($("#sv-d-"+s.id).value);
+  if(!nome||!(preco>=0)||!(dur>0))return alert("Serviço inválido: confira nome, preço e duração.");
+  s.nome=nome;s.preco=preco;s.dur=dur;save(dd);render()});
  document.querySelectorAll("[data-delserv]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===loja.id);l.servicos=l.servicos.filter(s=>s.id!==b.dataset.delserv);save(dd);render()});}
 
 /* ============ ADMIN GERAL — VISÃO DE DEUS ============ */
@@ -250,24 +300,35 @@ function admin(d){if(sessionStorage.getItem("admin-logado")!=="1"){
  <div class="card"><h2>Auditoria</h2>${d.auditoria.slice(0,30).map(a=>`<p class="mut">${new Date(a.quando).toLocaleString("pt-BR")} — ${esc(a.txt)}</p>`).join("")||"<p class='mut'>Sem registros.</p>"}</div>`;
  $("#sairAdmin").onclick=()=>{sessionStorage.removeItem("admin-logado");location.hash="#/";render()};
  $("#reset").onclick=()=>{if(confirm("Apagar tudo e voltar à demonstração?")){localStorage.removeItem(DBKEY);sessionStorage.clear();render()}};
- $("#addLoja").onclick=()=>{const dd=db();const slug=$("#novaLojaSlug").value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-");
-  if(!slug||lojaPorSlug(dd,slug))return alert("Endereço inválido ou já existe.");
+ $("#addLoja").onclick=()=>{const dd=db();const slug=$("#novaLojaSlug").value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/^-+|-+$/g,"");
+  if(!$("#novaLojaNome").value.trim()){alert("Informe o nome da loja.");$("#novaLojaNome").focus();return}
+  if(!slug||["admin","cliente","loja"].includes(slug)||lojaPorSlug(dd,slug))return alert("Endereço inválido ou já existe.");
   dd.lojas.push({id:uid(),slug,nome:$("#novaLojaNome").value.trim()||slug,senha:$("#novaLojaSenha").value||"loja123",ativa:true,
    profissionais:[],servicos:[{id:uid(),nome:"Corte",preco:35,dur:30}],campos:[{id:uid(),rotulo:"Observações",tipo:"texto",obrig:false}]});
-  audit(dd,"Loja cadastrada: "+slug);save(dd);render()};
+  audit(dd,"Loja cadastrada: "+slug);limparCampos=new Set(["novaLojaNome","novaLojaSlug","novaLojaSenha"]);save(dd);render()};
  document.querySelectorAll("[data-saveloja]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===b.dataset.saveloja);
-  l.nome=$("#lj-n-"+l.id).value;l.slug=$("#lj-s-"+l.id).value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-");l.senha=$("#lj-p-"+l.id).value;l.ativa=$("#lj-a-"+l.id).checked;
+  const slug=$("#lj-s-"+l.id).value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/^-+|-+$/g,"");
+  if(!$("#lj-n-"+l.id).value.trim())return alert("Informe o nome da loja.");
+  if(!slug||["admin","cliente","loja"].includes(slug)||dd.lojas.some(x=>x.id!==l.id&&x.slug===slug))return alert("Endereço inválido ou já usado por outra loja.");
+  if(!$("#lj-p-"+l.id).value)return alert("A loja precisa de uma senha.");
+  l.nome=$("#lj-n-"+l.id).value.trim();l.slug=slug;l.senha=$("#lj-p-"+l.id).value;l.ativa=$("#lj-a-"+l.id).checked;
   audit(dd,"Loja editada: "+l.slug);save(dd);render()});
  document.querySelectorAll("[data-delloja]").forEach(b=>b.onclick=()=>{if(!confirm("Excluir loja e suas senhas?"))return;const dd=db();
   dd.lojas=dd.lojas.filter(x=>x.id!==b.dataset.delloja);dd.senhas=dd.senhas.filter(s=>s.lojaId!==b.dataset.delloja);save(dd);render()});
  document.querySelectorAll("[data-addcampo]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===b.dataset.addcampo);
-  l.campos.push({id:uid(),rotulo:$("#novocampo-"+l.id).value.trim(),tipo:"texto",obrig:false});save(dd);render()});
+  const rotulo=$("#novocampo-"+l.id).value.trim();
+  if(!rotulo){alert("Informe o nome do campo.");$("#novocampo-"+l.id).focus();return}
+  if(l.campos.some(c=>c.rotulo.toLowerCase()===rotulo.toLowerCase()))return alert("Já existe um campo com esse nome.");
+  l.campos.push({id:uid(),rotulo,tipo:"texto",obrig:false});
+  limparCampos=new Set(["novocampo-"+l.id]);save(dd);render()});
  document.querySelectorAll("[data-savecampo]").forEach(b=>b.onclick=()=>{const[lid,cid]=b.dataset.savecampo.split(":");const dd=db();
-  dd.lojas.find(x=>x.id===lid).campos.find(c=>c.id===cid).rotulo=$("#cp-"+lid+"-"+cid).value;save(dd);render()});
+  const rotulo=$("#cp-"+lid+"-"+cid).value.trim();if(!rotulo)return alert("O campo precisa de um nome.");
+  dd.lojas.find(x=>x.id===lid).campos.find(c=>c.id===cid).rotulo=rotulo;save(dd);render()});
  document.querySelectorAll("[data-delcampo]").forEach(b=>b.onclick=()=>{const[lid,cid]=b.dataset.delcampo.split(":");const dd=db();const l=dd.lojas.find(x=>x.id===lid);
   l.campos=l.campos.filter(c=>c.id!==cid);save(dd);render()});
  document.querySelectorAll("[data-savesenha]").forEach(b=>b.onclick=()=>{const dd=db();const s=dd.senhas.find(x=>x.id===b.dataset.savesenha);
-  s.nome=$("#sn-n-"+s.id).value;mudarStatus(dd,s,$("#sn-st-"+s.id).value,"Editado pelo admin");render()});
+  if(!$("#sn-n-"+s.id).value.trim())return alert("O cliente precisa de um nome.");
+  s.nome=$("#sn-n-"+s.id).value.trim();mudarStatus(dd,s,$("#sn-st-"+s.id).value,"Editado pelo admin");render()});
  document.querySelectorAll("[data-delsenha]").forEach(b=>b.onclick=()=>{const dd=db();dd.senhas=dd.senhas.filter(x=>x.id!==b.dataset.delsenha);save(dd);render()});
  $("#salvarTextos").onclick=()=>{const dd=db();dd.textos.titulo=$("#tx-titulo").value;dd.textos.avisoChamado=$("#tx-chamado").value;dd.textos.avisoPronto=$("#tx-pronto").value;
   if($("#tx-adminsenha").value)dd.adminSenha=$("#tx-adminsenha").value;save(dd);render()};}
