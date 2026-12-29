@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fila QR — Barbearia e Salão</title>
+<style>
+:root{--bg:#141210;--card:#1f1b17;--gold:#c9a227;--txt:#f3ead8;--mut:#b8ab90;--ok:#3fae6a;--warn:#e0a32e;--bad:#d9534f;--line:#3a332a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+.wrap{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:26px;margin:8px 0}h2{font-size:20px;margin:14px 0 8px}h3{margin:12px 0 6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+.gold{color:var(--gold)}.mut{color:var(--mut);font-size:14px}
+label{display:block;margin:12px 0 4px;font-size:14px;color:var(--mut)}
+input,select,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#12100e;color:var(--txt);font-size:16px}
+button{background:var(--gold);color:#141210;border:0;border-radius:10px;padding:12px 16px;font-size:16px;font-weight:700;cursor:pointer;margin:6px 4px 6px 0}
+button.sec{background:#2c261e;color:var(--txt);border:1px solid var(--line)}
+button.ok{background:var(--ok);color:#fff}button.bad{background:var(--bad);color:#fff}
+button:disabled{opacity:.5}
+.big{font-size:44px;font-weight:800;letter-spacing:2px}
+.badge{display:inline-block;padding:3px 10px;border-radius:20px;background:#2c261e;border:1px solid var(--gold);color:var(--gold);font-size:13px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.alert{border:1px solid var(--warn);background:#2a2110;border-radius:12px;padding:14px;margin:12px 0;font-size:17px}
+.alert.ok{border-color:var(--ok);background:#10241a}
+a{color:var(--gold)} .center{text-align:center}
+.qr{background:#fff;padding:10px;border-radius:12px;display:inline-block}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">Carregando…</div>
+<script>
+"use strict";
+/* ============ BANCO (localStorage; trocar por Supabase/D1 na produção) ============ */
+const DBKEY="fila-qr-db-v1";
+const ADMIN_SENHA_PADRAO="deus2026"; // trocar em produção (variável/seed)
+function seed(){return{
+ adminSenha:ADMIN_SENHA_PADRAO,
+ textos:{titulo:"Fila QR",avisoChamado:"É a sua vez! Dirija-se à cadeira.",avisoPronto:"Atendimento finalizado. Obrigado!"},
+ lojas:[{id:"l1",slug:"barbearia-demo",nome:"Barbearia Demo",senha:"loja123",ativa:true,
+   profissionais:[{id:"p1",nome:"Carlos"},{id:"p2",nome:"André"},{id:"p3",nome:"Juliana"}],
+   servicos:[{id:"s1",nome:"Corte",preco:35,dur:30},{id:"s2",nome:"Barba",preco:25,dur:20},{id:"s3",nome:"Corte + Barba",preco:50,dur:50},{id:"s4",nome:"Coloração",preco:90,dur:90},{id:"s5",nome:"Escova",preco:60,dur:45},{id:"s6",nome:"Manicure",preco:30,dur:40}],
+   campos:[{id:"c1",rotulo:"Observações",tipo:"texto",obrig:false}]}],
+ senhas:[],seqSenha:{},seqOS:0,
+ auditoria:[]
+}}
+function db(){try{const d=JSON.parse(localStorage.getItem(DBKEY));if(d&&d.lojas)return d}catch(e){}const d=seed();save(d);return d}
+function save(d){localStorage.setItem(DBKEY,JSON.stringify(d))}
+function audit(d,txt){d.auditoria.unshift({quando:new Date().toISOString(),txt});d.auditoria=d.auditoria.slice(0,200)}
+const $=s=>document.querySelector(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid=()=>Math.random().toString(36).slice(2,9);
+const lojaPorSlug=(d,slug)=>d.lojas.find(l=>l.slug===slug);
+const STATUS={aguardando:"Aguardando",chamado:"Chamado",confirmar:"Confirmar valor",atendimento:"Em atendimento",finalizado:"Finalizado",cancelado:"Cancelado",desistiu:"Desistiu"};
+const money=v=>"R$ "+Number(v||0).toFixed(2).replace(".",",");
+
+/* ============ TELEFONE: 98 9 8765-4321 ============ */
+function maskFone(v){let n=String(v).replace(/\D/g,"");if(n.startsWith("55")&&n.length>11)n=n.slice(2);n=n.slice(0,11);
+ if(n.length<=2)return n; if(n.length<=3)return n.slice(0,2)+" "+n.slice(2);
+ if(n.length===11||(n.length>3&&n[2]==="9")){let r=n.slice(0,2)+" 9";const rest=n.slice(3);if(rest)r+=" "+rest.slice(0,4);if(rest.length>4)r+="-"+rest.slice(4,8);return r}
+ let r=n.slice(0,2)+" "+n.slice(2,6);if(n.length>6)r+="-"+n.slice(6,10);return r}
+function bindFone(el){el.setAttribute("inputmode","numeric");el.addEventListener("input",()=>{el.value=maskFone(el.value)})}
+const foneDigitos=v=>String(v).replace(/\D/g,"").replace(/^55(?=\d{10,11}$)/,"");
+
+/* ============ FILA ============ */
+function filaAtiva(d,lojaId,profId){return d.senhas.filter(s=>s.lojaId===lojaId&&["aguardando","chamado"].includes(s.status)&&(!profId||!s.profId||s.profId===profId)).sort((a,b)=>a.criadoEm-b.criadoEm)}
+function posicao(d,s){const f=filaAtiva(d,s.lojaId,s.profId).filter(x=>x.status==="aguardando");const i=f.findIndex(x=>x.id===s.id);return i<0?0:i+1}
+function criarSenha(d,loja,dados){
+ const hoje=new Date().toISOString().slice(0,10);const k=loja.id+hoje;d.seqSenha[k]=(d.seqSenha[k]||0)+1;
+ d.seqOS++;const ano=new Date().getFullYear();
+ const s={id:uid(),lojaId:loja.id,senha:"A-"+String(d.seqSenha[k]).padStart(3,"0"),
+  protocolo:ano+"-"+String(d.seqOS).padStart(6,"0"),codigo:String(Math.floor(100000+Math.random()*900000)),
+  nome:dados.nome,telefone:foneDigitos(dados.telefone),servicoId:dados.servicoId,profId:dados.profId||"",
+  extras:dados.extras||{},avisarCom:Number(dados.avisarCom||2),status:"aguardando",
+  criadoEm:Date.now(),historico:[{quando:Date.now(),txt:"Senha gerada"}]};
+ d.senhas.push(s);audit(d,"Senha "+s.senha+" ("+s.protocolo+") em "+loja.nome);save(d);return s}
+function mudarStatus(d,s,novo,txt){s.status=novo;s.historico.push({quando:Date.now(),txt:txt||STATUS[novo]});audit(d,s.protocolo+" -> "+STATUS[novo]);save(d)}
+
+/* ============ ROTAS: /cliente /loja /admin /[loja]/cliente ... (hash) ============ */
+function rota(){const h=location.hash.replace(/^#\/?/,"");return h.split("/").filter(Boolean).map(decodeURIComponent)}
+window.addEventListener("hashchange",render);
+window.addEventListener("storage",e=>{if(e.key===DBKEY)render()});
+setInterval(()=>{const r=rota();if(r.includes("cliente")||r.includes("loja")||r.includes("consultar"))render(true)},4000);
+let timerAviso=null;
+function render(manter){const d=db();const r=rota();const app=$("#app");
+ const foco=document.activeElement;const focoId=foco&&foco.id;const focoVal=foco&&foco.value;
+ if(r.length===0)return home(d);
+ if(r[0]==="admin")return admin(d);
+ if(r[0]==="cliente")return cliente(d,d.lojas.find(l=>l.ativa));
+ if(r[0]==="loja")return lojaLogin(d,null);
+ const loja=lojaPorSlug(d,r[0]);
+ if(!loja){app.innerHTML=`<div class="card"><h1>Loja não encontrada</h1><p class="mut">Confira o endereço.</p></div>`;return}
+ if(r[1]==="cliente")return cliente(d,loja);
+ if(r[1]==="loja")return lojaLogin(d,loja);
+ if(r[1]==="consultar")return consultar(d,loja);
+ app.innerHTML=`<div class="card center"><h1>${esc(loja.nome)}</h1><p><a href="#/${loja.slug}/cliente"><button>Entrar na fila</button></a></p><p><a href="#/${loja.slug}/consultar">Consultar minha senha</a></p></div>`;
+ if(manter&&focoId){const el=document.getElementById(focoId);if(el){el.focus();el.value=focoVal}}
+}
+function home(d){$("#app").innerHTML=`<div class="card center"><h1>✂️ ${esc(d.textos.titulo)}</h1>
+ <p class="mut">Fila por QR Code para barbearia e salão de beleza.</p>
+ ${d.lojas.filter(l=>l.ativa).map(l=>`<p><a href="#/${l.slug}/cliente"><button>${esc(l.nome)} — entrar na fila</button></a></p>`).join("")}
+ </div>`}
+
+/* ============ CLIENTE ============ */
+function cliente(d,loja){const app=$("#app");if(!loja){app.innerHTML="<div class='card'>Nenhuma loja ativa.</div>";return}
+ const minhaId=sessionStorage.getItem("minha-"+loja.id);
+ const minha=d.senhas.find(s=>s.id===minhaId);
+ if(minha&&minha.status!=="cancelado")return painelCliente(d,loja,minha);
+ app.innerHTML=`<div class="card"><h1>${esc(loja.nome)}</h1><p class="mut">Preencha e receba sua senha. Você pode sair e acompanhar pelo celular.</p>
+ <label>Seu nome</label><input id="nome" autocomplete="name">
+ <label>Telefone (WhatsApp)</label><input id="fone" placeholder="98 9 8765-4321">
+ <label>Serviço</label><select id="serv">${loja.servicos.map(s=>`<option value="${s.id}">${esc(s.nome)} — ${money(s.preco)} (${s.dur} min)</option>`).join("")}</select>
+ <label>Profissional</label><select id="prof"><option value="">Qualquer um</option>${loja.profissionais.map(p=>`<option value="${p.id}">${esc(p.nome)}</option>`).join("")}</select>
+ ${loja.campos.map(c=>`<label>${esc(c.rotulo)}${c.obrig?" *":""}</label><input id="extra-${c.id}">`).join("")}
+ <label>Me avisar quando faltarem</label><select id="avisar"><option value="2">2 pessoas</option><option value="1">1 pessoa</option></select>
+ <p><button id="entrar">Entrar na fila</button></p>
+ <p class="mut">Já tem senha? <a href="#/${loja.slug}/consultar">Consultar</a></p></div>`;
+ bindFone($("#fone"));
+ $("#entrar").onclick=()=>{const nome=$("#nome").value.trim(),fone=foneDigitos($("#fone").value);
+  if(!nome)return alert("Informe seu nome."); if(fone.length<10)return alert("Telefone incompleto.");
+  const extras={};loja.campos.forEach(c=>extras[c.rotulo]=$("#extra-"+c.id).value.trim());
+  const s=criarSenha(db(),loja,{nome,telefone:fone,servicoId:$("#serv").value,profId:$("#prof").value,extras,avisarCom:$("#avisar").value});
+  sessionStorage.setItem("minha-"+loja.id,s.id);render()};}
+function painelCliente(d,loja,s){const serv=loja.servicos.find(x=>x.id===s.servicoId)||{};
+ const prof=loja.profissionais.find(p=>p.id===s.profId);
+ const pos=posicao(d,s),frente=Math.max(0,pos-1),est=frente*(serv.dur||30);
+ let aviso="";
+ if(s.status==="aguardando"&&frente<=s.avisarCom&&pos>0)aviso=`<div class="alert">⏰ Faltam ${frente} pessoa(s) para você. Volte para a loja!</div>`;
+ if(s.status==="chamado")aviso=`<div class="alert ok">📣 ${esc(d.textos.avisoChamado)}</div>`;
+ if(s.status==="finalizado")aviso=`<div class="alert ok">✅ ${esc(d.textos.avisoPronto)}</div>`;
+ if(aviso&&navigator.vibrate&&sessionStorage.getItem("vib-"+s.id+s.status)!=="1"){navigator.vibrate([200,100,200]);sessionStorage.setItem("vib-"+s.id+s.status,"1")}
+ const link=location.origin+location.pathname+"#/"+loja.slug+"/consultar";
+ $("#app").innerHTML=`<div class="card center"><p class="mut">${esc(loja.nome)}</p>
+ <div class="big gold">${esc(s.senha)}</div><p>Protocolo <b>${esc(s.protocolo)}</b> · Código <b>${esc(s.codigo)}</b></p>
+ <span class="badge">${STATUS[s.status]}</span>${aviso}
+ ${s.status==="aguardando"?`<h2>${pos}º na fila</h2><p class="mut">${frente} pessoa(s) à frente · espera estimada ~${est} min<br>Chegada: ${new Date(s.criadoEm).toLocaleTimeString("pt-BR")}</p>`:""}
+ <p>${esc(serv.nome||"")} — ${money(serv.preco)}${prof?" · com "+esc(prof.nome):""}</p>
+ <p class="mut">Guarde o protocolo e o código para consultar de outro aparelho.</p>
+ <div class="row"><button class="sec" id="copiar">Copiar link de consulta</button>
+ <a href="https://wa.me/55${s.telefone}?text=${encodeURIComponent("Minha senha "+s.senha+" na "+loja.nome+". Protocolo "+s.protocolo+", código "+s.codigo+". Consultar: "+link)}" target="_blank"><button class="sec">Enviar por WhatsApp</button></a></div>
+ ${["aguardando","chamado"].includes(s.status)?`<button class="bad" id="desistir">Desistir da fila</button>`:""}
+ <button class="sec" id="nova">Nova senha</button></div>
+ <div class="card"><h3>Histórico</h3>${s.historico.map(h=>`<p class="mut">${new Date(h.quando).toLocaleString("pt-BR")} — ${esc(h.txt)}</p>`).join("")}</div>`;
+ $("#copiar").onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(link);alert("Link copiado")};
+ const des=$("#desistir");if(des)des.onclick=()=>{const dd=db();mudarStatus(dd,dd.senhas.find(x=>x.id===s.id),"desistiu");render()};
+ $("#nova").onclick=()=>{sessionStorage.removeItem("minha-"+loja.id);render()};}
+function consultar(d,loja){$("#app").innerHTML=`<div class="card"><h1>Consultar — ${esc(loja.nome)}</h1>
+ <label>Número do protocolo</label><input id="proto" placeholder="2026-000001">
+ <label>Código de 6 dígitos ou telefone</label><input id="chave" placeholder="123456 ou 98 9 8765-4321">
+ <p><button id="buscar">Consultar</button></p><div id="res"></div></div>`;
+ $("#buscar").onclick=()=>{const dd=db();const proto=$("#proto").value.trim();const chave=$("#chave").value.trim();
+  const s=dd.senhas.find(x=>x.lojaId===loja.id&&x.protocolo===proto&&(x.codigo===chave||x.telefone===foneDigitos(chave)));
+  if(!s){$("#res").innerHTML="<p class='mut'>Não encontrado. Confira protocolo e código/telefone.</p>";return}
+  sessionStorage.setItem("minha-"+loja.id,s.id);location.hash="#/"+loja.slug+"/cliente";render()};}
+
+/* ============ LOJA ============ */
+function lojaLogin(d,lojaFixa){
+ const logada=sessionStorage.getItem("loja-logada");
+ const loja=lojaFixa||d.lojas.find(l=>l.id===logada);
+ if(loja&&logada===loja.id)return painelLoja(d,loja);
+ $("#app").innerHTML=`<div class="card"><h1>Painel da loja</h1>
+ ${lojaFixa?`<p class="mut">${esc(lojaFixa.nome)}</p>`:`<label>Loja</label><select id="selLoja">${d.lojas.map(l=>`<option value="${l.id}">${esc(l.nome)}</option>`).join("")}</select>`}
+ <label>Senha</label><input id="senhaLoja" type="password">
+ <p><button id="entrarLoja">Entrar</button></p></div>`;
+ $("#entrarLoja").onclick=()=>{const dd=db();const l=lojaFixa||dd.lojas.find(x=>x.id===$("#selLoja").value);
+  if($("#senhaLoja").value!==l.senha)return alert("Senha incorreta.");
+  sessionStorage.setItem("loja-logada",l.id);location.hash="#/"+l.slug+"/loja";render()};}
+function painelLoja(d,loja){const fila=d.senhas.filter(s=>s.lojaId===loja.id&&!["finalizado","cancelado","desistiu"].includes(s.status)).sort((a,b)=>a.criadoEm-b.criadoEm);
+ const linkCliente=location.origin+location.pathname+"#/"+loja.slug+"/cliente";
+ $("#app").innerHTML=`<div class="card"><h1>${esc(loja.nome)}</h1>
+ <div class="row"><div class="center"><div class="qr"><img alt="QR Code da fila" width="160" height="160" src="https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(linkCliente)}"></div>
+ <p class="mut">QR do cliente<br><small>${esc(linkCliente)}</small></p></div>
+ <div><h3>Chamar próximo</h3><button id="chamar">📣 Chamar próximo da fila</button>
+ ${loja.profissionais.map(p=>`<button class="sec" data-chamar="${p.id}">Chamar p/ ${esc(p.nome)}</button>`).join("")}
+ <p><button class="sec" id="sair">Sair</button></p></div></div></div>
+ <div class="card"><h2>Fila ao vivo (${fila.length})</h2>
+ ${fila.length?`<table><tr><th>Senha</th><th>Cliente</th><th>Serviço</th><th>Status</th><th>Ações</th></tr>
+ ${fila.map(s=>{const serv=loja.servicos.find(x=>x.id===s.servicoId)||{};const prof=loja.profissionais.find(p=>p.id===s.profId);
+  return `<tr><td><b>${esc(s.senha)}</b><br><small>${esc(s.protocolo)}</small></td>
+  <td>${esc(s.nome)}<br><small>${esc(maskFone(s.telefone))}</small>${Object.entries(s.extras||{}).filter(([,v])=>v).map(([k,v])=>`<br><small>${esc(k)}: ${esc(v)}</small>`).join("")}</td>
+  <td>${esc(serv.nome||"")}<br><small>${money(serv.preco)}${prof?" · "+esc(prof.nome):""}</small></td>
+  <td><span class="badge">${STATUS[s.status]}</span></td>
+  <td>${s.status==="aguardando"?`<button data-st="${s.id}:chamado">Chamar</button>`:""}
+  ${s.status==="chamado"?`<button data-st="${s.id}:confirmar">Confirmar valor</button>`:""}
+  ${s.status==="confirmar"?`<button class="ok" data-st="${s.id}:atendimento">Iniciar</button>`:""}
+  ${s.status==="atendimento"?`<button class="ok" data-st="${s.id}:finalizado">Finalizar</button>`:""}
+  <button class="bad" data-st="${s.id}:cancelado">Cancelar</button></td></tr>`}).join("")}</table>`:"<p class='mut'>Fila vazia.</p>"}
+ </div>
+ <div class="card"><h2>Cadastro no balcão</h2><div class="row"><input id="bNome" placeholder="Nome"><input id="bFone" placeholder="98 9 8765-4321"></div>
+ <div class="row"><select id="bServ">${loja.servicos.map(s=>`<option value="${s.id}">${esc(s.nome)} — ${money(s.preco)}</option>`).join("")}</select>
+ <select id="bProf"><option value="">Qualquer profissional</option>${loja.profissionais.map(p=>`<option value="${p.id}">${esc(p.nome)}</option>`).join("")}</select></div>
+ <button id="bAdd">Gerar senha</button></div>
+ <div class="card"><h2>Profissionais</h2>${loja.profissionais.map(p=>`<p>${esc(p.nome)} <button class="sec" data-delprof="${p.id}">Excluir</button></p>`).join("")}
+ <div class="row"><input id="novoProf" placeholder="Nome do profissional"><button id="addProf">Adicionar</button></div></div>
+ <div class="card"><h2>Serviços e preços</h2>
+ ${loja.servicos.map(s=>`<div class="row"><input id="sv-n-${s.id}" value="${esc(s.nome)}"><input id="sv-p-${s.id}" type="number" step="0.01" value="${s.preco}"><input id="sv-d-${s.id}" type="number" value="${s.dur}"><button class="sec" data-saveserv="${s.id}">Salvar</button><button class="bad" data-delserv="${s.id}">Excluir</button></div>`).join("")}
+ <div class="row"><input id="novoServ" placeholder="Novo serviço"><input id="novoPreco" type="number" step="0.01" placeholder="Preço"><input id="novaDur" type="number" placeholder="Min"><button id="addServ">Adicionar</button></div></div>`;
+ const chamar=profId=>{const dd=db();const l=dd.lojas.find(x=>x.id===loja.id);
+  const prox=filaAtiva(dd,l.id,profId).find(s=>s.status==="aguardando");
+  if(!prox)return alert("Ninguém aguardando.");mudarStatus(dd,prox,"chamado","Chamado pela loja");render()};
+ $("#chamar").onclick=()=>chamar("");
+ document.querySelectorAll("[data-chamar]").forEach(b=>b.onclick=()=>chamar(b.dataset.chamar));
+ document.querySelectorAll("[data-st]").forEach(b=>b.onclick=()=>{const[id,st]=b.dataset.st.split(":");const dd=db();mudarStatus(dd,dd.senhas.find(x=>x.id===id),st);render()});
+ $("#sair").onclick=()=>{sessionStorage.removeItem("loja-logada");location.hash="#/";render()};
+ bindFone($("#bFone"));
+ $("#bAdd").onclick=()=>{if(!$("#bNome").value.trim())return alert("Informe o nome.");
+  const dd=db();const s=criarSenha(dd,dd.lojas.find(x=>x.id===loja.id),{nome:$("#bNome").value.trim(),telefone:$("#bFone").value,servicoId:$("#bServ").value,profId:$("#bProf").value});
+  alert("Senha "+s.senha+" · Protocolo "+s.protocolo+" · Código "+s.codigo);render()};
+ $("#addProf").onclick=()=>{const dd=db();dd.lojas.find(x=>x.id===loja.id).profissionais.push({id:uid(),nome:$("#novoProf").value.trim()});save(dd);render()};
+ document.querySelectorAll("[data-delprof]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===loja.id);l.profissionais=l.profissionais.filter(p=>p.id!==b.dataset.delprof);save(dd);render()});
+ $("#addServ").onclick=()=>{const dd=db();dd.lojas.find(x=>x.id===loja.id).servicos.push({id:uid(),nome:$("#novoServ").value.trim(),preco:Number($("#novoPreco").value||0),dur:Number($("#novaDur").value||30)});save(dd);render()};
+ document.querySelectorAll("[data-saveserv]").forEach(b=>b.onclick=()=>{const dd=db();const s=dd.lojas.find(x=>x.id===loja.id).servicos.find(x=>x.id===b.dataset.saveserv);
+  s.nome=$("#sv-n-"+s.id).value;s.preco=Number($("#sv-p-"+s.id).value);s.dur=Number($("#sv-d-"+s.id).value);save(dd);render()});
+ document.querySelectorAll("[data-delserv]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===loja.id);l.servicos=l.servicos.filter(s=>s.id!==b.dataset.delserv);save(dd);render()});}
+
+/* ============ ADMIN GERAL — VISÃO DE DEUS ============ */
+function admin(d){if(sessionStorage.getItem("admin-logado")!=="1"){
+  $("#app").innerHTML=`<div class="card"><h1>Administrador geral</h1><label>Senha</label><input id="senhaAdmin" type="password">
+  <p><button id="entrarAdmin">Entrar</button></p></div>`;
+  $("#entrarAdmin").onclick=()=>{if($("#senhaAdmin").value!==db().adminSenha)return alert("Senha incorreta.");
+   sessionStorage.setItem("admin-logado","1");render()};return}
+ const hoje=d.senhas.filter(s=>new Date(s.criadoEm).toDateString()===new Date().toDateString());
+ $("#app").innerHTML=`<div class="card"><h1>👁️ Admin geral — visão de Deus</h1>
+ <p class="mut">${d.lojas.length} loja(s) · ${hoje.length} senha(s) hoje · ${d.senhas.filter(s=>s.status==="aguardando").length} aguardando · ${d.senhas.filter(s=>s.status==="finalizado").length} finalizadas</p>
+ <button class="sec" id="sairAdmin">Sair</button> <button class="bad" id="reset">Resetar demonstração</button></div>
+ <div class="card"><h2>Lojas clientes</h2>
+ ${d.lojas.map(l=>`<div class="card"><div class="row"><input id="lj-n-${l.id}" value="${esc(l.nome)}"><input id="lj-s-${l.id}" value="${esc(l.slug)}"><input id="lj-p-${l.id}" value="${esc(l.senha)}"></div>
+ <p class="mut">Endereço: /${esc(l.slug)}/cliente · /${esc(l.slug)}/loja · /${esc(l.slug)}/consultar</p>
+ <label><input type="checkbox" id="lj-a-${l.id}" ${l.ativa?"checked":""} style="width:auto"> Ativa</label>
+ <button data-saveloja="${l.id}">Salvar loja</button><button class="bad" data-delloja="${l.id}">Excluir loja</button>
+ <a href="#/${l.slug}/cliente"><button class="sec">Ver como cliente</button></a><a href="#/${l.slug}/loja"><button class="sec">Ver fila</button></a>
+ <h3>Campos da ficha</h3>${l.campos.map(c=>`<div class="row"><input id="cp-${l.id}-${c.id}" value="${esc(c.rotulo)}"><button class="sec" data-savecampo="${l.id}:${c.id}">Salvar</button><button class="bad" data-delcampo="${l.id}:${c.id}">Excluir</button></div>`).join("")}
+ <div class="row"><input id="novocampo-${l.id}" placeholder="Novo campo da ficha"><button data-addcampo="${l.id}">Adicionar campo</button></div></div>`).join("")}
+ <h3>Nova loja</h3><div class="row"><input id="novaLojaNome" placeholder="Nome (ex.: Super Cell Barbearia)"><input id="novaLojaSlug" placeholder="endereço (ex.: supercell)"><input id="novaLojaSenha" placeholder="Senha da loja"></div>
+ <button id="addLoja">Cadastrar loja</button></div>
+ <div class="card"><h2>Todas as senhas</h2>
+ ${d.senhas.length?`<table><tr><th>Senha/Protocolo</th><th>Loja</th><th>Cliente</th><th>Status</th><th>Ações</th></tr>
+ ${[...d.senhas].reverse().map(s=>{const l=d.lojas.find(x=>x.id===s.lojaId)||{};
+  return `<tr><td><b>${esc(s.senha)}</b><br><small>${esc(s.protocolo)} · cód ${esc(s.codigo)}</small></td><td>${esc(l.nome||"")}</td>
+  <td><input id="sn-n-${s.id}" value="${esc(s.nome)}"><small>${esc(maskFone(s.telefone))}</small></td>
+  <td><select id="sn-st-${s.id}">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${s.status===k?"selected":""}>${v}</option>`).join("")}</select></td>
+  <td><button class="sec" data-savesenha="${s.id}">Salvar</button><button class="bad" data-delsenha="${s.id}">Excluir</button></td></tr>`}).join("")}</table>`:"<p class='mut'>Nenhuma senha ainda.</p>"}
+ </div>
+ <div class="card"><h2>Textos do sistema</h2>
+ <label>Título</label><input id="tx-titulo" value="${esc(d.textos.titulo)}">
+ <label>Aviso quando chamado</label><input id="tx-chamado" value="${esc(d.textos.avisoChamado)}">
+ <label>Aviso ao finalizar</label><input id="tx-pronto" value="${esc(d.textos.avisoPronto)}">
+ <label>Nova senha do admin</label><input id="tx-adminsenha" placeholder="Deixe vazio para manter">
+ <p><button id="salvarTextos">Salvar textos</button></p></div>
+ <div class="card"><h2>Auditoria</h2>${d.auditoria.slice(0,30).map(a=>`<p class="mut">${new Date(a.quando).toLocaleString("pt-BR")} — ${esc(a.txt)}</p>`).join("")||"<p class='mut'>Sem registros.</p>"}</div>`;
+ $("#sairAdmin").onclick=()=>{sessionStorage.removeItem("admin-logado");location.hash="#/";render()};
+ $("#reset").onclick=()=>{if(confirm("Apagar tudo e voltar à demonstração?")){localStorage.removeItem(DBKEY);sessionStorage.clear();render()}};
+ $("#addLoja").onclick=()=>{const dd=db();const slug=$("#novaLojaSlug").value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-");
+  if(!slug||lojaPorSlug(dd,slug))return alert("Endereço inválido ou já existe.");
+  dd.lojas.push({id:uid(),slug,nome:$("#novaLojaNome").value.trim()||slug,senha:$("#novaLojaSenha").value||"loja123",ativa:true,
+   profissionais:[],servicos:[{id:uid(),nome:"Corte",preco:35,dur:30}],campos:[{id:uid(),rotulo:"Observações",tipo:"texto",obrig:false}]});
+  audit(dd,"Loja cadastrada: "+slug);save(dd);render()};
+ document.querySelectorAll("[data-saveloja]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===b.dataset.saveloja);
+  l.nome=$("#lj-n-"+l.id).value;l.slug=$("#lj-s-"+l.id).value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"-");l.senha=$("#lj-p-"+l.id).value;l.ativa=$("#lj-a-"+l.id).checked;
+  audit(dd,"Loja editada: "+l.slug);save(dd);render()});
+ document.querySelectorAll("[data-delloja]").forEach(b=>b.onclick=()=>{if(!confirm("Excluir loja e suas senhas?"))return;const dd=db();
+  dd.lojas=dd.lojas.filter(x=>x.id!==b.dataset.delloja);dd.senhas=dd.senhas.filter(s=>s.lojaId!==b.dataset.delloja);save(dd);render()});
+ document.querySelectorAll("[data-addcampo]").forEach(b=>b.onclick=()=>{const dd=db();const l=dd.lojas.find(x=>x.id===b.dataset.addcampo);
+  l.campos.push({id:uid(),rotulo:$("#novocampo-"+l.id).value.trim(),tipo:"texto",obrig:false});save(dd);render()});
+ document.querySelectorAll("[data-savecampo]").forEach(b=>b.onclick=()=>{const[lid,cid]=b.dataset.savecampo.split(":");const dd=db();
+  dd.lojas.find(x=>x.id===lid).campos.find(c=>c.id===cid).rotulo=$("#cp-"+lid+"-"+cid).value;save(dd);render()});
+ document.querySelectorAll("[data-delcampo]").forEach(b=>b.onclick=()=>{const[lid,cid]=b.dataset.delcampo.split(":");const dd=db();const l=dd.lojas.find(x=>x.id===lid);
+  l.campos=l.campos.filter(c=>c.id!==cid);save(dd);render()});
+ document.querySelectorAll("[data-savesenha]").forEach(b=>b.onclick=()=>{const dd=db();const s=dd.senhas.find(x=>x.id===b.dataset.savesenha);
+  s.nome=$("#sn-n-"+s.id).value;mudarStatus(dd,s,$("#sn-st-"+s.id).value,"Editado pelo admin");render()});
+ document.querySelectorAll("[data-delsenha]").forEach(b=>b.onclick=()=>{const dd=db();dd.senhas=dd.senhas.filter(x=>x.id!==b.dataset.delsenha);save(dd);render()});
+ $("#salvarTextos").onclick=()=>{const dd=db();dd.textos.titulo=$("#tx-titulo").value;dd.textos.avisoChamado=$("#tx-chamado").value;dd.textos.avisoPronto=$("#tx-pronto").value;
+  if($("#tx-adminsenha").value)dd.adminSenha=$("#tx-adminsenha").value;save(dd);render()};}
+render();
+</script>
+</body>
+</html>
